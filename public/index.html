@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote Control Web</title>
+
+<style>
+body {
+  background: #0b1020;
+  color: white;
+  font-family: Arial;
+  text-align: center;
+  padding: 25px;
+}
+
+.container {
+  max-width: 600px;
+  margin: auto;
+  background: #151d31;
+  padding: 25px;
+  border-radius: 15px;
+}
+
+input, button {
+  width: 100%;
+  padding: 15px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+
+button {
+  background: #4d7cff;
+  color: white;
+  font-weight: bold;
+}
+
+video {
+  width: 100%;
+  margin-top: 20px;
+  background: black;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h1>REMOTE CONTROL WEB</h1>
+
+<p>Compartilhamento autorizado de tela</p>
+
+<input
+id="room"
+value="minha-sala-2026"
+placeholder="Código da sala"
+>
+
+<button onclick="connect()">ENTRAR</button>
+
+<button onclick="shareScreen()" id="share" disabled>
+COMPARTILHAR MINHA TELA
+</button>
+
+<button onclick="stopScreen()">
+PARAR COMPARTILHAMENTO
+</button>
+
+<p id="status">Aguardando conexão...</p>
+
+<video id="remote" autoplay playsinline controls></video>
+
+</div>
+
+<script>
+let ws;
+let pc;
+let stream;
+
+function status(text) {
+  document.getElementById("status").textContent = text;
+}
+
+function send(type, data) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({type, data}));
+  }
+}
+
+function connect() {
+  const room = document.getElementById("room").value.trim();
+
+  if (!/^[a-zA-Z0-9_-]{4,48}$/.test(room)) {
+    status("Código de sala inválido.");
+    return;
+  }
+
+  const protocol = location.protocol === "https:" ? "wss" : "ws";
+
+  ws = new WebSocket(protocol + "://" + location.host);
+
+  ws.onopen = () => {
+    ws.send(JSON.stringify({
+      type: "join",
+      room
+    }));
+  };
+
+  ws.onmessage = async event => {
+    const msg = JSON.parse(event.data);
+
+    if (msg.type === "joined") {
+      status("Conectado à sala.");
+      document.getElementById("share").disabled = false;
+    }
+
+    if (msg.type === "offer") {
+      createPeer();
+
+      await pc.setRemoteDescription(msg.data);
+
+      const answer = await pc.createAnswer();
+
+      await pc.setLocalDescription(answer);
+
+      send("answer", pc.localDescription);
+    }
+
+    if (msg.type === "answer") {
+      await pc.setRemoteDescription(msg.data);
+    }
+
+    if (msg.type === "ice" && pc) {
+      try {
+        await pc.addIceCandidate(msg.data);
+      } catch (e) {}
+    }
+
+    if (msg.type === "peer-left") {
+      status("Outro navegador desconectado.");
+    }
+  };
+}
+
+function createPeer() {
+  pc = new RTCPeerConnection({
+    iceServers: [
+      {urls: "stun:stun.l.google.com:19302"}
+    ]
+  });
+
+  pc.onicecandidate = event => {
+    if (event.candidate) {
+      send("ice", event.candidate);
+    }
+  };
+
+  pc.ontrack = event => {
+    document.getElementById("remote").srcObject =
+      event.streams[0];
+    status("Tela recebida.");
+  };
+}
+
+async function shareScreen() {
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: false
+    });
+
+    createPeer();
+
+    stream.getTracks().forEach(track => {
+      pc.addTrack(track, stream);
+    });
+
+    const offer = await pc.createOffer();
+
+    await pc.setLocalDescription(offer);
+
+    send("offer", pc.localDescription);
+
+    status("Compartilhando tela autorizada.");
+
+  } catch (error) {
+    status("Compartilhamento cancelado ou indisponível.");
+  }
+}
+
+function stopScreen() {
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  if (pc) {
+    pc.close();
+    pc = null;
+  }
+
+  send("hangup");
+
+  status("Compartilhamento encerrado.");
+}
+</script>
+
+</body>
+</html>
